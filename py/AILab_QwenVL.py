@@ -583,7 +583,18 @@ class QwenVLBase:
         device_choice,
         keep_model_loaded,
     ):
-        quant = enforce_memory(model_name, Quantization.from_value(quant_value), self.device_info)
+        quant = Quantization.from_value(quant_value)
+        remap_fp8_to_int8 = quant == Quantization.Q8 and model_name.lower().endswith(("-fp8", "_fp8"))
+        if remap_fp8_to_int8:
+            # Quantize the matching base checkpoint during load with bitsandbytes.
+            base_model_name = model_name[:-4]
+            base_model_info = HF_ALL_MODELS.get(base_model_name)
+            if not base_model_info or base_model_info.get("quantized") or is_fp8_model(base_model_name):
+                raise ValueError(f"No unquantized base model configured for {model_name} in 8-bit mode")
+            print(f"[QwenVL] Mapping {model_name} to {base_model_info['repo_id']} for bitsandbytes int8")
+            model_name = base_model_name
+        else:
+            quant = enforce_memory(model_name, quant, self.device_info)
         
         # Check if BitsAndBytes quantization is being used
         is_bnb_quantization = quant in [Quantization.Q4, Quantization.Q8]
@@ -736,7 +747,12 @@ class QwenVLBase:
             else:
                 print(f"[QwenVL] Loading {model_name} ({quant.value}, attn={actual_attn_impl})")
             
-            self.model = AutoModelForVision2Seq.from_pretrained(model_path, **load_kwargs).eval()
+            model = AutoModelForVision2Seq.from_pretrained(model_path, **load_kwargs).eval()
+            if remap_fp8_to_int8:
+                if not getattr(model, "is_loaded_in_8bit", False):
+                    raise RuntimeError(f"{model_name} was not loaded in bitsandbytes int8")
+                print(f"[QwenVL] Verified bitsandbytes int8 load for {model_name}")
+            self.model = model
         
         # Apply SageAttention patching if selected
         if attn_impl == "sage":
